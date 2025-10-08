@@ -1,145 +1,125 @@
-import type {
+import { serializeNotebookContext, parseOverviewResponse, parseQuestionResponse, parseStudyArtifactsResponse } from './remote-types';
+import {
   NotebookContext,
-  NotebookFlashcard,
   NotebookOverview,
   NotebookQuestion,
-  NotebookStudyGuide,
-} from '../core/types';
-import type { NotebookLMSettings } from '../settings';
-import {
-  createOverviewRequest,
-  createQuestionRequest,
-  createStudyArtifactsRequest,
-  parseOverviewResponse,
-  parseQuestionResponse,
-  parseStudyArtifactsResponse,
-} from './remote-types';
+  NotebookStudyArtifacts,
+} from '../core/notebook-types';
+import { PluginDataStore } from '../storage/plugin-data-store';
 
-interface StudyArtifactsResult {
-  flashcards: NotebookFlashcard[];
-  studyGuides: NotebookStudyGuide[];
+interface FetchLike {
+  (input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
 
-type SettingsProvider = () => NotebookLMSettings;
+const DEFAULT_HEADERS = { 'Content-Type': 'application/json' } as const;
 
 export class ModelGateway {
-  constructor(private readonly getSettings: SettingsProvider) {}
+  constructor(
+    private readonly store: PluginDataStore,
+    private readonly fetchImpl: FetchLike = fetch
+  ) {}
 
   async generateOverview(context: NotebookContext): Promise<NotebookOverview> {
-    const settings = this.getSettings();
-    if (settings.modelProvider === 'custom-endpoint') {
-      const payload = createOverviewRequest(context);
-      const response = await this.post(settings.modelEndpoint, payload, parseOverviewResponse);
-      return response.overview;
+    if (this.store.getSettings().modelProvider === 'custom-endpoint') {
+      const payload = await this.dispatchToRemote('overview', { context: serializeNotebookContext(context) });
+      return parseOverviewResponse(payload);
     }
-
-    return this.generateLocalOverview(context);
+    return this.generateOverviewLocally(context);
   }
 
   async answerQuestion(
     context: NotebookContext,
     question: string,
+    history: NotebookQuestion[] = []
   ): Promise<NotebookQuestion> {
-    const settings = this.getSettings();
-    if (settings.modelProvider === 'custom-endpoint') {
-      const payload = createQuestionRequest(context, question);
-      const response = await this.post(settings.modelEndpoint, payload, parseQuestionResponse);
-      return response.question;
+    if (this.store.getSettings().modelProvider === 'custom-endpoint') {
+      const payload = await this.dispatchToRemote('question', {
+        context: serializeNotebookContext(context),
+        question,
+        history,
+      });
+      return parseQuestionResponse(payload);
     }
-
-    return this.answerQuestionLocally(question);
+    return this.answerQuestionLocally(context, question, history);
   }
 
-  async generateStudyArtifacts(context: NotebookContext): Promise<StudyArtifactsResult> {
-    const settings = this.getSettings();
-    if (settings.modelProvider === 'custom-endpoint') {
-      const payload = createStudyArtifactsRequest(context);
-      const response = await this.post(settings.modelEndpoint, payload, parseStudyArtifactsResponse);
-      return response;
+  async generateStudyArtifacts(context: NotebookContext): Promise<NotebookStudyArtifacts> {
+    if (this.store.getSettings().modelProvider === 'custom-endpoint') {
+      const payload = await this.dispatchToRemote('artifacts', {
+        context: serializeNotebookContext(context),
+      });
+      return parseStudyArtifactsResponse(payload);
     }
-
-    return this.generateLocalStudyArtifacts(context);
+    return this.generateStudyArtifactsLocally(context);
   }
 
-  private async post<T>(
-    endpoint: string,
-    payload: unknown,
-    parser: (value: unknown) => T,
-  ): Promise<T> {
-    const trimmedEndpoint = endpoint.trim();
-    if (!trimmedEndpoint) {
+  private async dispatchToRemote(action: string, body: Record<string, unknown>): Promise<unknown> {
+    const settings = this.store.getSettings();
+    const endpoint = settings.modelEndpoint.trim();
+    if (!endpoint) {
       throw new Error('Custom model endpoint is not configured.');
     }
 
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-
-    const apiKey = this.getSettings().modelApiKey.trim();
-    if (apiKey) {
-      headers['X-Api-Key'] = apiKey;
+    const headers: Record<string, string> = { ...DEFAULT_HEADERS };
+    if (settings.modelApiKey.trim()) {
+      headers['Authorization'] = `Bearer ${settings.modelApiKey.trim()}`;
     }
 
-    const response = await fetch(trimmedEndpoint, {
+    const response = await this.fetchImpl(endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ action, ...body }),
     });
 
     if (!response.ok) {
-      const message = await safeReadError(response);
-      throw new Error(message ?? `Request failed with status ${response.status}`);
+      throw new Error(`Model endpoint request failed with status ${response.status}`);
     }
 
-    const data = await response.json();
-    return parser(data);
+    const payload = await response.json();
+    return payload;
   }
 
-  private generateLocalOverview(context: NotebookContext): NotebookOverview {
-    const sentences = context.fullText
-      .split(/\n+/)
-      .map((line) => line.trim())
-      .filter(Boolean);
-    const summary = sentences.slice(0, 3).join(' ');
-    const keyTopics = context.sourceFiles.slice(0, 5);
-    const followUpQuestions = sentences
-      .slice(3, 6)
-      .map((sentence, index) => `What else should I know about ${sentence || `topic ${index + 1}`}?`);
-
+  private async generateOverviewLocally(context: NotebookContext): Promise<NotebookOverview> {
+    const joined = context.chunks.map((chunk) => chunk.content).join('\n\n');
+    const summary = joined.slice(0, 500) || 'No content available to summarize.';
+    const sentences = summary.split(/(?<=[.!?])\s+/).filter(Boolean);
+    const keyPoints = sentences.slice(0, 3);
     return {
-      summary: summary || 'No summary available yet.',
-      keyTopics: keyTopics.length > 0 ? keyTopics : ['Primary notes'],
-      followUpQuestions:
-        followUpQuestions.length > 0 ? followUpQuestions : ['What are the key takeaways from this notebook?'],
+      summary,
+      keyPoints,
+      followUpQuestions: ['What topics need deeper research?', 'How does this relate to previous notes?'],
     };
   }
 
-  private answerQuestionLocally(question: string): NotebookQuestion {
+  private async answerQuestionLocally(
+    context: NotebookContext,
+    question: string,
+    history: NotebookQuestion[]
+  ): Promise<NotebookQuestion> {
+    const allText = context.chunks.map((chunk) => chunk.content).join('\n');
+    const matched = allText.includes(question)
+      ? 'The notebook already covers this topic directly in the provided content.'
+      : 'No direct answer was found. Consider consulting additional sources or expanding the notebook.';
     return {
       question,
-      answer: 'Connect a custom endpoint to generate AI-powered answers.',
+      answer: matched,
+      sources: history.map((entry) => entry.question),
     };
   }
 
-  private generateLocalStudyArtifacts(context: NotebookContext): StudyArtifactsResult {
-    const keyTopics = context.sourceFiles.slice(0, 3);
-    const flashcards: NotebookFlashcard[] = keyTopics.map((topic) => ({
-      prompt: `Describe ${topic}`,
-      answer: 'Provide details once a custom model is configured.',
+  private async generateStudyArtifactsLocally(context: NotebookContext): Promise<NotebookStudyArtifacts> {
+    const flashcards = context.chunks.slice(0, 5).map((chunk) => ({
+      prompt: chunk.heading ?? `What is discussed in chunk ${chunk.id}?`,
+      answer: chunk.content.slice(0, 200),
     }));
 
-    const studyGuides: NotebookStudyGuide[] = [
+    const studyGuides = [
       {
-        title: `Study guide for ${context.title}`,
-        sections: [
-          {
-            heading: 'Next steps',
-            bullets: [
-              'Connect a custom endpoint to receive AI-generated guides.',
-              'Review your notes to identify areas that need clarification.',
-            ],
-          },
-        ],
+        title: context.notebook.title,
+        sections: context.chunks.map((chunk) => ({
+          heading: chunk.heading ?? `Section ${chunk.id}`,
+          body: chunk.content,
+        })),
       },
     ];
 
@@ -147,12 +127,4 @@ export class ModelGateway {
   }
 }
 
-async function safeReadError(response: Response): Promise<string | undefined> {
-  try {
-    const text = await response.text();
-    return text || undefined;
-  } catch (error) {
-    console.error('Failed to read error response', error);
-    return undefined;
-  }
-}
+export default ModelGateway;

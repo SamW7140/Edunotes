@@ -1,73 +1,56 @@
 import { Notice } from 'obsidian';
-import type { ModelGateway } from '../ai/model-gateway';
-import type { NotebookRepository } from './notebook-repository';
-import type {
+import ModelGateway from '../ai/model-gateway';
+import {
   NotebookContext,
-  NotebookFlashcard,
   NotebookOverview,
   NotebookQuestion,
-  NotebookStudyGuide,
-} from './types';
-
-interface StudyArtifactsResult {
-  flashcards: NotebookFlashcard[];
-  studyGuides: NotebookStudyGuide[];
-}
+  NotebookStudyArtifacts,
+} from './notebook-types';
+import { NotebookRepository } from '../storage/notebook-repository';
 
 export class NotebookEngine {
   constructor(
     private readonly gateway: ModelGateway,
-    private readonly repository: NotebookRepository,
-    private readonly notify: (message: string) => void = (message) => new Notice(message),
+    private readonly repository: NotebookRepository
   ) {}
 
-  async generateOverview(notebookId: string, context: NotebookContext): Promise<NotebookOverview> {
+  async generateOverview(context: NotebookContext): Promise<NotebookOverview | undefined> {
     try {
-      const overview = await this.gateway.generateOverview(context);
-      await this.repository.saveOverview(notebookId, overview);
-      return overview;
+      return await this.gateway.generateOverview(context);
     } catch (error) {
-      this.handleError('Failed to generate notebook overview', error);
-      throw error;
+      this.reportError('Unable to generate overview', error);
+      return undefined;
     }
   }
 
   async answerQuestion(
-    notebookId: string,
     context: NotebookContext,
     question: string,
-  ): Promise<NotebookQuestion> {
+    history: NotebookQuestion[] = []
+  ): Promise<NotebookQuestion | undefined> {
     try {
-      const response = await this.gateway.answerQuestion(context, question);
-      await this.repository.appendQuestion(notebookId, response);
-      return response;
+      return await this.gateway.answerQuestion(context, question, history);
     } catch (error) {
-      this.handleError('Unable to contact the model for an answer', error);
-      throw error;
+      this.reportError('Unable to answer question', error);
+      return undefined;
     }
   }
 
-  async generateStudyArtifacts(
-    notebookId: string,
-    context: NotebookContext,
-  ): Promise<StudyArtifactsResult> {
+  async generateStudyArtifacts(context: NotebookContext): Promise<NotebookStudyArtifacts | undefined> {
     try {
-      const result = await this.gateway.generateStudyArtifacts(context);
-      await this.repository.saveStudyArtifacts(
-        notebookId,
-        result.flashcards,
-        result.studyGuides,
-      );
-      return result;
+      const artifacts = await this.gateway.generateStudyArtifacts(context);
+      await this.repository.storeStudyArtifacts(context, artifacts);
+      return artifacts;
     } catch (error) {
-      this.handleError('Failed to generate study materials', error);
-      throw error;
+      this.reportError('Unable to generate study artifacts', error);
+      return undefined;
     }
   }
 
-  private handleError(message: string, error: unknown): void {
-    const reason = error instanceof Error ? error.message : 'Unknown error';
+  private reportError(message: string, error: unknown): void {
     console.error(message, error);
-    this.notify(`${message}: ${reason}`);
+    new Notice(`${message}: ${(error as Error)?.message ?? 'Unknown error'}`);
   }
 }
+
+export default NotebookEngine;

@@ -1,186 +1,176 @@
-import type {
+import {
   NotebookContext,
   NotebookFlashcard,
   NotebookOverview,
   NotebookQuestion,
+  NotebookStudyArtifacts,
   NotebookStudyGuide,
   NotebookStudyGuideSection,
-} from '../core/types';
+} from '../core/notebook-types';
 
-interface BaseRequestDto {
-  action: string;
-  context: NotebookContext;
+export interface RemoteNotebookChunk {
+  id: string;
+  content: string;
+  notePath?: string;
+  heading?: string;
 }
 
-export interface OverviewRequestDto extends BaseRequestDto {
-  action: 'generate-overview';
+export interface RemoteNotebookMetadata {
+  id: string;
+  title: string;
+  description?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
-export interface QuestionRequestDto extends BaseRequestDto {
-  action: 'answer-question';
-  question: string;
+export interface RemoteNotebookContextPayload {
+  notebook: RemoteNotebookMetadata;
+  chunks: RemoteNotebookChunk[];
+  contextHash: string;
 }
 
-export interface StudyArtifactsRequestDto extends BaseRequestDto {
-  action: 'generate-study-artifacts';
-}
-
-export interface OverviewResponseDto {
+export interface RemoteOverviewResponse {
   overview: NotebookOverview;
 }
 
-export interface QuestionResponseDto {
+export interface RemoteQuestionResponse {
   question: NotebookQuestion;
 }
 
-export interface StudyArtifactsResponseDto {
+export interface RemoteStudyArtifactsResponse {
   flashcards: NotebookFlashcard[];
   studyGuides: NotebookStudyGuide[];
 }
 
-export type RemoteResponseDto =
-  | OverviewResponseDto
-  | QuestionResponseDto
-  | StudyArtifactsResponseDto;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
+const isString = (value: unknown): value is string => typeof value === 'string';
 
-function isStringArray(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((item) => typeof item === 'string');
-}
-
-function isNotebookOverview(value: unknown): value is NotebookOverview {
-  if (!isRecord(value)) {
-    return false;
-  }
-
-  return (
-    typeof value.summary === 'string' &&
-    isStringArray(value.keyTopics) &&
-    isStringArray(value.followUpQuestions)
-  );
-}
-
-function isNotebookQuestion(value: unknown): value is NotebookQuestion {
-  if (!isRecord(value)) {
-    return false;
-  }
-
-  const sources = value.sources;
-  return (
-    typeof value.question === 'string' &&
-    typeof value.answer === 'string' &&
-    (sources === undefined || isStringArray(sources))
-  );
-}
-
-function isNotebookFlashcard(value: unknown): value is NotebookFlashcard {
-  return (
-    isRecord(value) &&
-    typeof value.prompt === 'string' &&
-    typeof value.answer === 'string'
-  );
-}
-
-function isNotebookStudyGuideSection(value: unknown): value is NotebookStudyGuideSection {
-  return (
-    isRecord(value) &&
-    typeof value.heading === 'string' &&
-    isStringArray(value.bullets)
-  );
-}
-
-function isNotebookStudyGuide(value: unknown): value is NotebookStudyGuide {
-  return (
-    isRecord(value) &&
-    typeof value.title === 'string' &&
-    Array.isArray(value.sections) &&
-    value.sections.every(isNotebookStudyGuideSection)
-  );
-}
-
-function parseOverview(value: unknown): NotebookOverview {
-  if (!isNotebookOverview(value)) {
-    throw new Error('Remote service returned an invalid overview payload.');
+const ensureString = (value: unknown, field: string): string => {
+  if (!isString(value) || value.trim().length === 0) {
+    throw new Error(`Invalid or missing field: ${field}`);
   }
   return value;
-}
+};
 
-function parseQuestion(value: unknown): NotebookQuestion {
-  if (!isNotebookQuestion(value)) {
-    throw new Error('Remote service returned an invalid question payload.');
+const ensureStringArray = (value: unknown, field: string): string[] => {
+  if (!Array.isArray(value)) {
+    throw new Error(`Expected an array for ${field}`);
   }
-  return value;
-}
+  return value.map((entry, index) => {
+    if (!isString(entry)) {
+      throw new Error(`Invalid ${field} entry at index ${index}`);
+    }
+    return entry;
+  });
+};
 
-function parseFlashcards(value: unknown): NotebookFlashcard[] {
-  if (!Array.isArray(value) || !value.every(isNotebookFlashcard)) {
-    throw new Error('Remote service returned invalid flashcards.');
+const ensureOptionalStringArray = (value: unknown, field: string): string[] | undefined => {
+  if (value === undefined) {
+    return undefined;
   }
-  return value;
-}
+  return ensureStringArray(value, field);
+};
 
-function parseStudyGuides(value: unknown): NotebookStudyGuide[] {
-  if (!Array.isArray(value) || !value.every(isNotebookStudyGuide)) {
-    throw new Error('Remote service returned invalid study guides.');
+const ensureNotebookStudyGuideSections = (value: unknown, field: string): NotebookStudyGuideSection[] => {
+  if (!Array.isArray(value)) {
+    throw new Error(`Expected an array for ${field}`);
   }
-  return value;
-}
+  return value.map((entry, index) => {
+    if (!isRecord(entry)) {
+      throw new Error(`Invalid ${field} entry at index ${index}`);
+    }
+    return {
+      heading: ensureString(entry.heading, `${field}[${index}].heading`),
+      body: ensureString(entry.body, `${field}[${index}].body`),
+    };
+  });
+};
 
-export function createOverviewRequest(context: NotebookContext): OverviewRequestDto {
+const ensureNotebookStudyGuides = (value: unknown, field: string): NotebookStudyGuide[] => {
+  if (!Array.isArray(value)) {
+    throw new Error(`Expected an array for ${field}`);
+  }
+  return value.map((entry, index) => {
+    if (!isRecord(entry)) {
+      throw new Error(`Invalid ${field} entry at index ${index}`);
+    }
+    return {
+      title: ensureString(entry.title, `${field}[${index}].title`),
+      sections: ensureNotebookStudyGuideSections(entry.sections, `${field}[${index}].sections`),
+    };
+  });
+};
+
+const ensureFlashcards = (value: unknown, field: string): NotebookFlashcard[] => {
+  if (!Array.isArray(value)) {
+    throw new Error(`Expected an array for ${field}`);
+  }
+  return value.map((entry, index) => {
+    if (!isRecord(entry)) {
+      throw new Error(`Invalid ${field} entry at index ${index}`);
+    }
+    return {
+      prompt: ensureString(entry.prompt, `${field}[${index}].prompt`),
+      answer: ensureString(entry.answer, `${field}[${index}].answer`),
+    };
+  });
+};
+
+export const serializeNotebookContext = (context: NotebookContext): RemoteNotebookContextPayload => ({
+  notebook: {
+    id: context.notebook.id,
+    title: context.notebook.title,
+    description: context.notebook.description,
+    createdAt: context.notebook.createdAt,
+    updatedAt: context.notebook.updatedAt,
+  },
+  chunks: context.chunks.map((chunk) => ({
+    id: chunk.id,
+    content: chunk.content,
+    notePath: chunk.notePath,
+    heading: chunk.heading,
+  })),
+  contextHash: context.contextHash,
+});
+
+export const parseOverviewResponse = (payload: unknown): NotebookOverview => {
+  if (!isRecord(payload)) {
+    throw new Error('Overview response must be an object');
+  }
+  const overview = payload.overview;
+  if (!isRecord(overview)) {
+    throw new Error('Overview response is missing the overview object');
+  }
   return {
-    action: 'generate-overview',
-    context,
+    summary: ensureString(overview.summary, 'overview.summary'),
+    keyPoints: ensureStringArray(overview.keyPoints, 'overview.keyPoints'),
+    followUpQuestions: ensureOptionalStringArray(overview.followUpQuestions, 'overview.followUpQuestions') ?? [],
   };
-}
+};
 
-export function createQuestionRequest(
-  context: NotebookContext,
-  question: string,
-): QuestionRequestDto {
-  return {
-    action: 'answer-question',
-    context,
-    question,
-  };
-}
-
-export function createStudyArtifactsRequest(
-  context: NotebookContext,
-): StudyArtifactsRequestDto {
-  return {
-    action: 'generate-study-artifacts',
-    context,
-  };
-}
-
-export function parseOverviewResponse(value: unknown): OverviewResponseDto {
-  if (!isRecord(value) || !('overview' in value)) {
-    throw new Error('Remote service response missing overview field.');
+export const parseQuestionResponse = (payload: unknown): NotebookQuestion => {
+  if (!isRecord(payload)) {
+    throw new Error('Question response must be an object');
   }
-
-  return { overview: parseOverview((value as Record<string, unknown>).overview) };
-}
-
-export function parseQuestionResponse(value: unknown): QuestionResponseDto {
-  if (!isRecord(value) || !('question' in value)) {
-    throw new Error('Remote service response missing question field.');
+  const question = payload.question;
+  if (!isRecord(question)) {
+    throw new Error('Question response is missing the question object');
   }
-
-  return { question: parseQuestion((value as Record<string, unknown>).question) };
-}
-
-export function parseStudyArtifactsResponse(value: unknown): StudyArtifactsResponseDto {
-  if (!isRecord(value)) {
-    throw new Error('Remote service response missing study artifact fields.');
-  }
-
-  const record = value as Record<string, unknown>;
-
   return {
-    flashcards: parseFlashcards(record.flashcards),
-    studyGuides: parseStudyGuides(record.studyGuides),
+    question: ensureString(question.question, 'question.question'),
+    answer: ensureString(question.answer, 'question.answer'),
+    sources: ensureOptionalStringArray(question.sources, 'question.sources'),
   };
-}
+};
+
+export const parseStudyArtifactsResponse = (payload: unknown): NotebookStudyArtifacts => {
+  if (!isRecord(payload)) {
+    throw new Error('Study artifacts response must be an object');
+  }
+  return {
+    flashcards: ensureFlashcards(payload.flashcards, 'flashcards'),
+    studyGuides: ensureNotebookStudyGuides(payload.studyGuides, 'studyGuides'),
+  };
+};

@@ -1,13 +1,9 @@
-import { App, Plugin, PluginSettingTab, Setting } from 'obsidian';
-import type { NotebookLMPlugin } from '../notebooklm-plugin';
-import type { ModelProvider } from '../settings';
+import { App, PluginSettingTab, Setting } from 'obsidian';
+import NotebookLMPlugin from '../../main';
+import { ModelProvider } from '../storage/plugin-data-store';
 
-export class NotebookLMSettingsTab extends PluginSettingTab {
-  constructor(
-    app: App,
-    plugin: Plugin,
-    private readonly notebookPlugin: NotebookLMPlugin,
-  ) {
+export class NotebookSettingsTab extends PluginSettingTab {
+  constructor(app: App, private readonly plugin: NotebookLMPlugin) {
     super(app, plugin);
   }
 
@@ -15,50 +11,43 @@ export class NotebookLMSettingsTab extends PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
 
-    containerEl.createEl('h2', { text: 'NotebookLM Bridge' });
-
-    const settings = this.notebookPlugin.getSettings();
+    const settings = this.plugin.dataStore.getSettings();
 
     new Setting(containerEl)
       .setName('Model provider')
-      .setDesc('Select the model provider used to generate study materials.')
+      .setDesc('Choose between NotebookLM or a custom Python service endpoint.')
       .addDropdown((dropdown) => {
-        dropdown.addOption('notebooklm', 'NotebookLM (default)');
-        dropdown.addOption('custom-endpoint', 'Custom Python service');
+        dropdown.addOption('notebooklm', 'NotebookLM');
+        dropdown.addOption('custom-endpoint', 'Custom endpoint');
         dropdown.setValue(settings.modelProvider);
         dropdown.onChange(async (value) => {
-          await this.notebookPlugin.updateSettings({ modelProvider: value as ModelProvider });
-          this.display();
+          await this.plugin.dataStore.updateSettings({ modelProvider: value as ModelProvider });
         });
       });
 
-    const endpointSetting = new Setting(containerEl)
+    new Setting(containerEl)
       .setName('Service URL')
-      .setDesc('Base URL of your custom Python service.');
-
-    endpointSetting.addText((text) => {
-      text
-        .setPlaceholder('https://localhost:8000/api')
-        .setValue(settings.modelEndpoint)
-        .onChange(async (value) => {
-          await this.notebookPlugin.updateSettings({ modelEndpoint: value.trim() });
+      .setDesc('Base URL of the Python service that proxies NotebookLM.')
+      .addText((text) => {
+        text.setPlaceholder('https://example.com/notebooklm');
+        text.setValue(settings.modelEndpoint);
+        text.onChange(async (value) => {
+          await this.plugin.dataStore.updateSettings({ modelEndpoint: value.trim() });
         });
-      text.setDisabled(settings.modelProvider !== 'custom-endpoint');
-    });
+      });
 
-    const apiKeySetting = new Setting(containerEl)
+    new Setting(containerEl)
       .setName('API key')
-      .setDesc('Optional API key passed to the service in an X-Api-Key header.');
-
-    apiKeySetting.addText((text) => {
-      text
-        .setPlaceholder('sk-...')
-        .setValue(settings.modelApiKey)
-        .onChange(async (value) => {
-          await this.notebookPlugin.updateSettings({ modelApiKey: value.trim() });
+      .setDesc('Optional API key for authenticating with the Python service.')
+      .addText((text) => {
+        text.inputEl.type = 'password';
+        text.setPlaceholder('sk-...');
+        text.setValue(settings.modelApiKey);
+        text.onChange(async (value) => {
+          await this.plugin.dataStore.updateSettings({ modelApiKey: value.trim() });
         });
-      text.inputEl.type = 'password';
-      text.setDisabled(settings.modelProvider !== 'custom-endpoint');
-    });
+      });
   }
 }
+
+export default NotebookSettingsTab;
