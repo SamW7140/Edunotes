@@ -1,10 +1,10 @@
 {
-        "id": "edunotes",
-        "name": "Edunotes NotebookLM Bridge",
-        "version": "1.0.0",
-        "minAppVersion": "0.15.0",
-        "description": "Generate NotebookLM-style study material for your notes via local or custom endpoints.",
-        "author": "Edunotes",
-        "authorUrl": "https://example.com",
-        "isDesktopOnly": false
+  "id": "edunotes-notebooklm",
+  "name": "Edunotes NotebookLM Bridge",
+  "version": "1.0.0",
+  "minAppVersion": "0.15.0",
+  "description": "Bring NotebookLM-style, tag-driven notebooks into Obsidian while preserving the file-first workflow.",
+  "author": "Edunotes Project",
+  "authorUrl": "https://example.com/edunotes",
+  "isDesktopOnly": false
 }

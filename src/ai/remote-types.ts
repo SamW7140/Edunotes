@@ -1,176 +1,87 @@
-import {
-  NotebookContext,
-  NotebookFlashcard,
-  NotebookOverview,
-  NotebookQuestion,
-  NotebookStudyArtifacts,
-  NotebookStudyGuide,
-  NotebookStudyGuideSection,
-} from '../core/notebook-types';
+export type RemoteModelAction =
+  | 'generate-overview'
+  | 'answer-question'
+  | 'generate-study-materials'
+  | 'generate-audio-overview';
 
-export interface RemoteNotebookChunk {
+export interface RemoteNotebookSummary {
   id: string;
+  name: string;
+  tag: string;
+  description?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RemoteNotebookContextChunk {
+  filePath: string;
+  heading: string | null;
   content: string;
-  notePath?: string;
-  heading?: string;
+  length: number;
 }
 
-export interface RemoteNotebookMetadata {
-  id: string;
-  title: string;
-  description?: string;
-  createdAt?: string;
-  updatedAt?: string;
+export interface RemoteNotebookContext {
+  notebook: RemoteNotebookSummary;
+  totalLength: number;
+  chunks: RemoteNotebookContextChunk[];
 }
 
-export interface RemoteNotebookContextPayload {
-  notebook: RemoteNotebookMetadata;
-  chunks: RemoteNotebookChunk[];
+export interface RemoteOverviewRequest {
+  context: RemoteNotebookContext;
   contextHash: string;
 }
 
 export interface RemoteOverviewResponse {
-  overview: NotebookOverview;
+  overview: unknown;
+}
+
+export interface RemoteQuestionRequest {
+  context: RemoteNotebookContext;
+  question: string;
 }
 
 export interface RemoteQuestionResponse {
-  question: NotebookQuestion;
+  answer: unknown;
+  citations?: unknown;
 }
 
-export interface RemoteStudyArtifactsResponse {
-  flashcards: NotebookFlashcard[];
-  studyGuides: NotebookStudyGuide[];
+export interface RemoteStudyMaterialsRequest {
+  context: RemoteNotebookContext;
+  contextHash: string;
+  options: {
+    enableFlashcards: boolean;
+    enableStudyGuides: boolean;
+    includeQuestions: boolean;
+    includeFlashcards: boolean;
+    includeStudyGuide: boolean;
+  };
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+export interface RemoteStudyMaterialsResponse {
+  questions: unknown;
+  flashcards: unknown;
+  studyGuide: unknown;
+}
 
-const isString = (value: unknown): value is string => typeof value === 'string';
+export interface RemoteResponseEnvelope<T> {
+  success: boolean;
+  data?: T;
+  error?: string;
+}
 
-const ensureString = (value: unknown, field: string): string => {
-  if (!isString(value) || value.trim().length === 0) {
-    throw new Error(`Invalid or missing field: ${field}`);
-  }
-  return value;
-};
+export interface RemoteAudioOverviewRequest {
+  notebook: RemoteNotebookSummary;
+  summary: string;
+  contextHash: string;
+  format?: string;
+  voice?: string | undefined;
+}
 
-const ensureStringArray = (value: unknown, field: string): string[] => {
-  if (!Array.isArray(value)) {
-    throw new Error(`Expected an array for ${field}`);
-  }
-  return value.map((entry, index) => {
-    if (!isString(entry)) {
-      throw new Error(`Invalid ${field} entry at index ${index}`);
-    }
-    return entry;
-  });
-};
-
-const ensureOptionalStringArray = (value: unknown, field: string): string[] | undefined => {
-  if (value === undefined) {
-    return undefined;
-  }
-  return ensureStringArray(value, field);
-};
-
-const ensureNotebookStudyGuideSections = (value: unknown, field: string): NotebookStudyGuideSection[] => {
-  if (!Array.isArray(value)) {
-    throw new Error(`Expected an array for ${field}`);
-  }
-  return value.map((entry, index) => {
-    if (!isRecord(entry)) {
-      throw new Error(`Invalid ${field} entry at index ${index}`);
-    }
-    return {
-      heading: ensureString(entry.heading, `${field}[${index}].heading`),
-      body: ensureString(entry.body, `${field}[${index}].body`),
-    };
-  });
-};
-
-const ensureNotebookStudyGuides = (value: unknown, field: string): NotebookStudyGuide[] => {
-  if (!Array.isArray(value)) {
-    throw new Error(`Expected an array for ${field}`);
-  }
-  return value.map((entry, index) => {
-    if (!isRecord(entry)) {
-      throw new Error(`Invalid ${field} entry at index ${index}`);
-    }
-    return {
-      title: ensureString(entry.title, `${field}[${index}].title`),
-      sections: ensureNotebookStudyGuideSections(entry.sections, `${field}[${index}].sections`),
-    };
-  });
-};
-
-const ensureFlashcards = (value: unknown, field: string): NotebookFlashcard[] => {
-  if (!Array.isArray(value)) {
-    throw new Error(`Expected an array for ${field}`);
-  }
-  return value.map((entry, index) => {
-    if (!isRecord(entry)) {
-      throw new Error(`Invalid ${field} entry at index ${index}`);
-    }
-    return {
-      prompt: ensureString(entry.prompt, `${field}[${index}].prompt`),
-      answer: ensureString(entry.answer, `${field}[${index}].answer`),
-    };
-  });
-};
-
-export const serializeNotebookContext = (context: NotebookContext): RemoteNotebookContextPayload => ({
-  notebook: {
-    id: context.notebook.id,
-    title: context.notebook.title,
-    description: context.notebook.description,
-    createdAt: context.notebook.createdAt,
-    updatedAt: context.notebook.updatedAt,
-  },
-  chunks: context.chunks.map((chunk) => ({
-    id: chunk.id,
-    content: chunk.content,
-    notePath: chunk.notePath,
-    heading: chunk.heading,
-  })),
-  contextHash: context.contextHash,
-});
-
-export const parseOverviewResponse = (payload: unknown): NotebookOverview => {
-  if (!isRecord(payload)) {
-    throw new Error('Overview response must be an object');
-  }
-  const overview = payload.overview;
-  if (!isRecord(overview)) {
-    throw new Error('Overview response is missing the overview object');
-  }
-  return {
-    summary: ensureString(overview.summary, 'overview.summary'),
-    keyPoints: ensureStringArray(overview.keyPoints, 'overview.keyPoints'),
-    followUpQuestions: ensureOptionalStringArray(overview.followUpQuestions, 'overview.followUpQuestions') ?? [],
-  };
-};
-
-export const parseQuestionResponse = (payload: unknown): NotebookQuestion => {
-  if (!isRecord(payload)) {
-    throw new Error('Question response must be an object');
-  }
-  const question = payload.question;
-  if (!isRecord(question)) {
-    throw new Error('Question response is missing the question object');
-  }
-  return {
-    question: ensureString(question.question, 'question.question'),
-    answer: ensureString(question.answer, 'question.answer'),
-    sources: ensureOptionalStringArray(question.sources, 'question.sources'),
-  };
-};
-
-export const parseStudyArtifactsResponse = (payload: unknown): NotebookStudyArtifacts => {
-  if (!isRecord(payload)) {
-    throw new Error('Study artifacts response must be an object');
-  }
-  return {
-    flashcards: ensureFlashcards(payload.flashcards, 'flashcards'),
-    studyGuides: ensureNotebookStudyGuides(payload.studyGuides, 'studyGuides'),
-  };
-};
+export interface RemoteAudioOverviewResponse {
+  audio?: unknown;
+  audioContent?: unknown;
+  mimeType?: string;
+  fileExtension?: string;
+  durationSeconds?: number;
+  voice?: string | null;
+}
